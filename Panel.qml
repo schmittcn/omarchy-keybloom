@@ -25,6 +25,7 @@ Panel {
 
   property var status: ({})
   readonly property var st: status.state || {}
+  readonly property var lightBar: status.lightBar || ({})
   readonly property bool connected: !!status.connected
   readonly property bool usable: connected && !status.blocked   // blocked: Keybloom sends this keyboard nothing
   // the full story when something is wrong: why no keyboard, or what is off with this one
@@ -53,7 +54,8 @@ Panel {
 
   // ---------- Settings: inline on Keybloom's shell.json entry ----------
   readonly property var settingKeys: ["effect", "speed", "brightness", "hue", "sat", "colorMode", "music",
-    "musicTyping", "idleSec", "cycle", "cycleSec", "storedOnKeyboard", "boards"]
+    "musicTyping", "idleSec", "cycle", "cycleSec", "storedOnKeyboard", "boards", "lightBar", "lightBarEffect",
+    "lightBarStored"]
   function durationLabel(sec) { return sec < 60 ? sec + " s" : sec < 3600 ? sec / 60 + " min" : "1 h" }
   property string persistedCanon: ""   // the settings as shell.json holds them, canonical JSON
 
@@ -429,11 +431,13 @@ Panel {
 
           // numbered effects: say how to name them (README "Adding your keyboard")
           Text {
-            visible: root.connected && (root.status.effectsNote || !root.status.model)
+            // numbered effects ("Effect 1"): Keybloom has no names for this keyboard
+            readonly property bool unnamed: root.effects.length > 1 && /^Effect [0-9]+$/.test(root.effects[1])
+            visible: root.connected && (root.status.effectsNote || unnamed)
             width: parent.width
             textFormat: Text.PlainText
             text: (root.status.effectsNote ? root.status.effectsNote + ". " : "")
-              + (root.status.model ? "" : "Effect names for this keyboard are not known yet; you can add them in Keybloom's boards setting (see the README).")
+              + (!unnamed ? "" : "Effect names for this keyboard are not known yet; you can add them in Keybloom's boards setting (see the README).")
             color: root.fg
             opacity: 0.6
             font.family: root.fontName
@@ -583,6 +587,34 @@ Panel {
 
         PanelSeparator { foreground: root.fg }
 
+        // ---------- Light bar: only on keyboards that have one (the "decorate light") ----------
+        Column {
+          visible: !!root.lightBar.present
+          width: parent.width
+          spacing: Style.space(6)
+          enabled: root.usable
+          opacity: enabled ? 1 : 0.4
+
+          PanelSectionHeader { text: "LIGHT BAR"; foreground: root.fg; fontFamily: root.fontName }
+
+          Toggle {
+            // not switched here yet: shows what the keyboard does now
+            readonly property bool on: root.st.decor ? root.st.decor === "on"
+              : root.lightBar.effect > 0
+            width: parent.width
+            label: "Light bar"
+            description: !root.st.decor
+              ? "The keyboard's decorative light. Keybloom leaves it as it is until you switch it here"
+              : on ? "On, and dark while you are idle, like the keys" : "Off"
+            checked: on
+            foreground: root.fg
+            fontFamily: root.fontName
+            onClicked: root.set({ lightBar: on ? "off" : "on" })
+          }
+
+          PanelSeparator { foreground: root.fg }
+        }
+
         // ---------- Footer: store · device ----------
         Item {
           width: parent.width
@@ -606,8 +638,8 @@ Panel {
             textFormat: Text.PlainText
             // an unknown keyboard: what README "Adding your keyboard" asks for, instead of the device path
             // the product id is what the udev rule and README "Adding your keyboard" ask for
-            text: !root.connected ? "" : root.status.model ? "Keychron " + root.status.model + " · 3434:" + root.status.pid
-              : "3434:" + root.status.pid + " · " + (root.effects.length - 1) + " effects"
+            text: !root.connected ? "" : root.status.model ? root.status.brand + " " + root.status.model + " · " + root.status.vid + ":" + root.status.pid
+              : root.status.vid + ":" + root.status.pid + " · " + (root.effects.length - 1) + " effects"
             color: root.fg
             opacity: 0.45
             font.family: root.fontName

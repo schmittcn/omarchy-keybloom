@@ -1,6 +1,6 @@
 # Keybloom
 
-An [Omarchy](https://omarchy.org) bar widget for the lighting of Keychron keyboards running QMK/VIA firmware.
+An [Omarchy](https://omarchy.org) bar widget for the lighting of Keychron (and Lemokey) keyboards running QMK/VIA firmware.
 Let the keyboard follow your Omarchy theme, run through the rainbow, or pick the effect, color, speed and brightness
 yourself. The lights can pulse with your music, run through the effects by themselves (in order or at random), switch
 effects with a key, and go out while you are idle.
@@ -42,6 +42,7 @@ On its first start, Keybloom takes over what the keyboard shows at that moment a
 | **Color · Theme** | The theme's keyboard color (`keyboard.rgb`), updated on every theme switch. Only the color changes; the effect stays yours. |
 | **Color · Rainbow** | The color runs through all hues. Combine it with Solid color, Breathing or a Reactive effect; with effects that bring their own colors it pauses. |
 | **Color · Own** | Quick picks, or hue and saturation (the keyboard follows while you drag). Picking a color switches to Own. |
+| **Light bar** | Only on keyboards with a decorative light apart from the keys, such as the bar on the back of the Lemokey L5 HE (Keychron Launcher calls it "Decorate Light"). Switches it off, or back on with the effect it had. Keybloom leaves it alone until you use the switch; after that it goes dark while you are idle, like the keys. |
 | **Store on keyboard** | Writes the current settings to the keyboard's memory, so it shows them without Keybloom too (on another computer, or before the shell runs). It is greyed out while nothing has changed since the last store. |
 
 You only need **Store on keyboard** if you want the keyboard to keep the look without Keybloom. While Keybloom runs, it
@@ -78,6 +79,9 @@ omarchy bar set io.github.schmittcn.keybloom music false
 | `cycle` | auto cycle: `off`, `order` or `random` |
 | `cycleSec` | seconds between auto-cycle steps, 5 to 3600 |
 | `storedOnKeyboard` | written by **Store on keyboard**: what the keyboard's memory holds |
+| `lightBar` | `on` or `off`; not set: Keybloom leaves the light bar alone |
+| `lightBarEffect` | the light bar effect that `on` brings back, 1 to 255 (Lemokey L5 HE: 1 solid, 2 breathing, 3 cycle hue, 4 horse race) |
+| `lightBarStored` | written by **Store on keyboard**: the light bar effect the keyboard's memory holds |
 | `boards` | your own keyboards' effect lists, see [Adding your keyboard](#adding-your-keyboard) |
 
 A value Keybloom cannot use is ignored (the current one stays and is written back). Disabling or removing the widget
@@ -130,9 +134,17 @@ off is up to you.
 
 **Switch on for your keyboard only** (recommended, as root). Replace `0102` at the end with your keyboard's product
 id: Keybloom's popup shows it in the footer (`3434:0102` → `0102`), and so does `lsusb | grep 3434` (after `3434:`).
+For a Lemokey, use the second command: its vendor id is `362d`, and its product id is in the footer
+(`362d:0551` → `0551`) and in `lsusb | grep 362d`.
 
 ```
 printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", ATTRS{idProduct}=="%s", TAG+="uaccess"\n' 0102 > /etc/udev/rules.d/70-keychron-via.rules && udevadm control --reload && udevadm trigger --subsystem-match=hidraw
+```
+
+Lemokey (here the L5 HE, `0551`):
+
+```
+printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="362d", ATTRS{idProduct}=="%s", TAG+="uaccess"\n' 0551 > /etc/udev/rules.d/70-keychron-via.rules && udevadm control --reload && udevadm trigger --subsystem-match=hidraw
 ```
 
 Any other Keychron you plug in stays locked. If the popup then says the keyboard "may not be opened", the id does
@@ -144,8 +156,14 @@ not match: check it with `cat /etc/udev/rules.d/70-keychron-via.rules` against t
 echo 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3434", TAG+="uaccess"' > /etc/udev/rules.d/70-keychron-via.rules && udevadm control --reload && udevadm trigger --subsystem-match=hidraw
 ```
 
-> **Both commands replace the whole file** (`>`): running one undoes the other, and running the second one after
-> the first widens your rule again. To add a second keyboard to a narrow rule, append a line with its id instead:
+**Switch on for every Keychron and every Lemokey** (as root):
+
+```
+printf 'KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="%s", TAG+="uaccess"\n' 3434 362d > /etc/udev/rules.d/70-keychron-via.rules && udevadm control --reload && udevadm trigger --subsystem-match=hidraw
+```
+
+> **Each of these commands replaces the whole file** (`>`): running one undoes the other, and running a wider one after
+> a narrow one widens your rule again. To add a second keyboard to a narrow rule, append a line with its id instead:
 > the same `printf` command with `>>` in place of `>`.
 
 **Switch off** (as root), then **replug the keyboard**: access granted earlier stays on the open device until it
@@ -155,11 +173,11 @@ disappears.
 rm -f /etc/udev/rules.d/70-keychron-via.rules && udevadm control --reload
 ```
 
-**Check** (as you): is the rule there, and which Keychron interfaces can you open right now?
+**Check** (as you): is the rule there, and which Keychron and Lemokey interfaces can you open right now?
 
 ```
 cat /etc/udev/rules.d/70-keychron-via.rules
-for d in /sys/class/hidraw/*; do grep -qs 'HID_ID=0003:00003434' $d/device/uevent && echo "/dev/${d##*/}: $(getfacl -cp /dev/${d##*/} 2>/dev/null | grep "^user:$USER:" || echo 'no access')"; done
+for d in /sys/class/hidraw/*; do grep -qsiE 'HID_ID=0003:0000(3434|362d)' $d/device/uevent && echo "/dev/${d##*/}: $(getfacl -cp /dev/${d##*/} 2>/dev/null | grep "^user:$USER:" || echo 'no access')"; done
 ```
 
 A line like `/dev/hidraw8: user:you:rw-` means access is on. With it off, Keybloom's popup says the keyboard "may not
@@ -173,6 +191,10 @@ file and the same rule; the commands above switch it for both.
 Keychron keyboards with QMK/VIA firmware and an RGB matrix (per-key color): the Q, V, C Pro, K Pro, K Max and Q Max
 lines. Tested on a wired **Q1 v1 ISO (3434:0102)**. Keyboards with white-only backlight are not supported.
 
+Lemokey keyboards work too: Lemokey is Keychron's gaming brand, with the same firmware and Keychron Launcher, but its
+own USB vendor id, `362d` instead of `3434`. Tested on a wired **Lemokey L5 HE 8K (362d:0551)**. Use `362d` in the
+udev rule under [Keyboard access](#keyboard-access).
+
 - **Wired only.** The 2.4 GHz Link dongle and Bluetooth do not pass VIA commands through. What you stored with
   **Store on keyboard** stays when you go wireless.
 - **Effect names.** Each model numbers its effects differently, depending on which ones its firmware includes. When
@@ -181,7 +203,8 @@ lines. Tested on a wired **Q1 v1 ISO (3434:0102)**. Keyboards with white-only ba
   of 314 Keychron RGB keyboards (by USB product id) from upstream QMK and Keychron's own QMK fork: the Q, V, K, C,
   Pro, Max and HE lines, among others. Keychron's own builds add two effects at the end (Per-key RGB, Mixed RGB)
   that upstream builds of the same board lack; either way the names fit. The popup's footer shows which model it
-  found.
+  found. The table holds Keychron product ids only, so a Lemokey gets the effect list most Keychron boards share
+  (when its effect count fits) and no model name.
 - **Other models and firmware.** A keyboard that is not in the table, or whose firmware has a different number of
   effects than the table says (e.g. a newer firmware), shows its effects as "Effect 1", "Effect 2", …. Everything
   works, but Keybloom cannot tell which effects react to typing or use the color, so Music always pulses the
@@ -193,7 +216,7 @@ The popup says what it found, in a red box under the title:
 
 | Message | What it means |
 |---|---|
-| No Keychron keyboard found | No Keychron with a VIA interface is plugged in. |
+| No Keychron or Lemokey keyboard found | No Keychron or Lemokey with a VIA interface is plugged in. |
 | … may not open it: add the udev rule | The keyboard is there, but your user has no access to it. See [Keyboard access](#keyboard-access). |
 | … does not answer | Usually the 2.4 GHz Link dongle or Bluetooth: lighting control needs the USB cable. |
 | Firmware is too old (VIA protocol N) | Firmware from before QMK 0.19 (late 2022) uses different lighting commands. Keybloom sends it nothing; update the firmware with Keychron Launcher. |
@@ -203,7 +226,8 @@ The popup says what it found, in a red box under the title:
 
 ### Adding your keyboard
 
-The popup's footer shows your keyboard's product id and how many effects it has, e.g. `3434:0abc · 21 effects`.
+The popup's footer shows your keyboard's vendor and product id and how many effects it has, e.g.
+`3434:0abc · 21 effects` (the `boards` setting is keyed by the product id after the colon).
 Describe it in Keybloom's `boards` setting; entries there win over the shipped table:
 
 ```
@@ -275,6 +299,9 @@ suspends), looks for it every 2 s until it is back, sends your settings again, a
 with its status as one JSON line. On connecting it checks the firmware first (VIA protocol 11 or newer, RGB matrix
 commands answered) and sends nothing to a keyboard that fails; see [When something is wrong](#when-something-is-wrong). Theme switches arrive through the shell's accent color,
 idle through Quickshell's `IdleMonitor`.
+The **Light bar** switch appears only when the keyboard answers VIA channel 6 (the "decorate light") with a real
+value: some boards answer that channel "unhandled", and some (a Keychron Q1 v1) echo it back with zeros, while a real
+light bar always reports a brightness, even when it is off.
 
 ## Development
 

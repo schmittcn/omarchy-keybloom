@@ -18,9 +18,11 @@ class FakeKeyboard(kg.Keyboard):
         self.count = 23   # Q1 v1 ISO: 22 effects + off
         self.keeps = True
         self.rgb = True
+        self.decor = None   # the light bar's effect; None: this board has none
+        self.decor_saves = 0
 
     def connect(self):
-        self.fd, self.dev, self.pid = -1, "/dev/fake", "0102"
+        self.fd, self.dev, self.vid, self.pid = -1, "/dev/fake", "3434", "0102"
         return True
 
     def read(self):
@@ -35,8 +37,18 @@ class FakeKeyboard(kg.Keyboard):
         self.ram = dict(look)
         return dict(look)
 
-    def save(self):
-        self.saves += 1
+    def save(self, channel=kg.CHANNEL_RGB_MATRIX):
+        if channel == kg.CHANNEL_DECOR:
+            self.decor_saves += 1
+        else:
+            self.saves += 1
+
+    def decor_effect(self):
+        return self.decor
+
+    def set_decor(self, effect):
+        assert self.decor is not None, "never sent to a board without a light bar"
+        self.decor = effect
 
 
 def helper(tmp, entry=None, **fake):
@@ -213,6 +225,14 @@ assert names[-2:] == ["Per-key RGB", "Mixed RGB"] and names[18] == "Reactive" an
 names = kg.effect_list("0e21", 25)[0]
 assert names[-1] == "Mixed RGB" and kg.effect_list("0e21", 23)[0][-1] == "Solid splash", "K2 HE, either build"
 assert kg.effect_list("0102", 24)[3] == "", "one extra effect is other firmware, not Keychron's"
+names = kg.effect_list("0551", 25, vid="362d")[0]
+assert names[1] == "Solid color" and names[-1] == "Mixed RGB" and len(names) == 25, names
+assert kg.effect_list("0551", 23, vid="362d")[0][-1] == "Solid splash", "Lemokey without Keychron's own effects"
+assert kg.effect_list("0551", 40, vid="362d")[0][1] == "Effect 1", "a Lemokey whose count does not fit gets numbers"
+assert kg.effect_list("0102", 25, vid="362d")[3] == "", "a Lemokey never takes a Keychron board's model name"
+assert kg.effect_list("0551", 3, {"0551": {"model": "L5 HE", "effects": ["solid_color", "breathing"]}}, "362d")[3] == "L5 HE", \
+    "a Lemokey from the boards setting"
+assert kg.VENDOR_IDS.get("362d") == "Lemokey"
 
 # your own keyboards (the "boards" setting): QMK names get labels, anything else shows as written
 mine = kg.parse_boards({"FFFF": {"model": "My board", "effects": ["solid_color", "solid_splash", "Fireworks"]},
@@ -306,6 +326,24 @@ assert kb.xfer([kg.CMD_SET, kg.CHANNEL_RGB_MATRIX, kg.VAL_EFFECT, 5])[:4] == byt
 t.join()
 t = threading.Thread(target=answer, args=(theirs, [lambda req: [kg.CMD_PROTOCOL, 0, 12]])); t.start()
 assert kb.xfer([kg.CMD_PROTOCOL])[2] == 12, "the protocol reply echoes only the command id"
+t.join()
+
+# the light bar is found by its values: a board without one answers "unhandled", or echoes channel 6 with zeros
+def channel6(values):
+    """Replies to one GET on channel 6: the value id echoed, then `values[id]` (two bytes), as the firmware does."""
+    return lambda req: list(req[:3]) + list(values.get(req[2], (0, 0)))
+q1 = {}                                                       # Keychron Q1 v1: every value zero, echoed
+l5 = {kg.VAL_BRIGHTNESS: (200, 0), kg.VAL_EFFECT: (0, 0)}     # a light bar switched off still has a brightness
+l5_on = {kg.VAL_BRIGHTNESS: (200, 0), kg.VAL_EFFECT: (3, 0), kg.VAL_SPEED: (128, 0), kg.VAL_COLOR: (10, 255)}
+for values, expect in ((q1, None), (l5, 0), (l5_on, 3)):
+    def board(values=values):
+        for _ in range(4):
+            answer(theirs, [channel6(values)])
+    t = threading.Thread(target=board); t.start()
+    assert kb.decor_effect() == expect, (values, expect)
+    t.join()
+t = threading.Thread(target=answer, args=(theirs, [lambda req: [kg.CMD_UNHANDLED] + list(req[1:])])); t.start()
+assert kb.decor_effect() is None, "no channel 6 at all"
 t.join()
 kb.fd = None
 ours.close(); theirs.close()
@@ -463,3 +501,34 @@ assert m.proc is None and m.error == "pw-record stopped"
 os.close(r)
 
 print("ok")
+
+
+# the light bar ("decorate light", VIA channel 6)
+with tempfile.TemporaryDirectory() as tmp:
+    h = helper(tmp)
+    assert not h.status()["lightBar"]["present"], "no light bar: the popup shows no switch"
+    h.handle({"set": {"lightBar": "off"}}); assert h.kb.decor is None and h.kb.decor_saves == 0
+
+    h = helper(tmp, decor=4)
+    assert h.status()["lightBar"] == {"present": True, "effect": 4} and h.kb.decor == 4, "left alone until switched"
+    h.handle({"idle": True}); assert h.kb.decor == 4, "not switched by you: idle leaves it alone too"
+    h.handle({"idle": False})
+    h.handle({"set": {"lightBar": "off"}}); assert h.kb.decor == 0 and h.saved["lightBar"] == "off"
+    assert h.saved["lightBarEffect"] == 4 and h.kb.decor_saves == 0, "RAM only"
+    h.handle({"set": {"lightBar": "on"}}); assert h.kb.decor == 4, "on brings back the effect it had"
+    h.handle({"set": {"idleSec": 60}}); h.handle({"idle": True}); assert h.kb.decor == 0, "dark while idle"
+    h.handle({"idle": False}); assert h.kb.decor == 4
+    h.handle({"set": {"lightBar": "off"}})
+    assert not h.status()["storedMatches"]
+    h.handle({"store": True}); assert h.kb.decor_saves == 1 and h.saved["lightBarStored"] == 0
+    assert h.status()["storedMatches"]
+    h.handle({"store": True}); assert h.kb.decor_saves == 1, "stored already: no second flash write"
+
+    h2 = helper(tmp, {"settings": h.saved}, decor=4)
+    assert h2.kb.decor == 0, "a replug (or restart) puts your light bar setting back"
+    h2.handle({"set": {"lightBar": "on"}}); assert h2.kb.decor == 4
+
+    h = helper(tmp, {"settings": {"lightBar": "bogus", "lightBarEffect": 0}}, decor=2)
+    assert h.state["decor"] is None and h.kb.decor == 2, "bad values are ignored"
+
+print("light bar ok")
