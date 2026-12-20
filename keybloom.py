@@ -75,6 +75,8 @@ COLOR_KEYS = {"solid_color", "alphas_mods", "breathing", "band_sat", "band_val",
 COLOR_MODES = ("own", "theme", "rainbow")
 CYCLE_MODES = ("off", "order", "random")  # auto cycle through the effects: no, one after another, at random
 FRAME = 1 / 30  # rainbow/music update interval, seconds
+SWITCH_SETTLE = 0.05  # seconds a Keychron V5 takes to reload speed/color after an effect switch
+WIPE_FRAME = 0.08     # seconds of black solid color after the effect probe: several firmware frames
 
 CMD_PROTOCOL = 0x01
 MIN_PROTOCOL = 0x000B  # VIA protocol 11 (QMK 0.19, late 2022): the channel commands below; 10 used 0x07 differently
@@ -422,6 +424,11 @@ class Keyboard:
         """Send the parts of `look` that differ from `have` (what the keyboard shows). RAM only."""
         if look["effect"] != have.get("effect"):
             self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_EFFECT, look["effect"]])
+            # Some Keychron firmware (V5, 3434:0351) reloads its own speed and color a frame after a switch,
+            # over whatever was written first: wait it out, then write the rest whether it differs or not.
+            # ponytail: fixed wait, not a read-back loop; add one if a board needs longer than this
+            time.sleep(SWITCH_SETTLE)
+            have = {}
         if look["speed"] != have.get("speed"):
             self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_SPEED, look["speed"]])
         if (look["hue"], look["sat"]) != (have.get("hue"), have.get("sat")):
@@ -430,15 +437,23 @@ class Keyboard:
             self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_BRIGHTNESS, look["brightness"]])
         return dict(look)
 
-    def count_effects(self, current):
+    def count_effects(self, look):
         """(count, kept): how many effects the firmware has (incl. 0 = off), and whether it took the change.
-        Asks for effect 255, which QMK clamps to its last effect, reads that back, puts `current` back and
-        checks that it is back. RAM only, like every set."""
-        self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_EFFECT, 255])
-        last = self.get(VAL_EFFECT)[0]
-        self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_EFFECT, current])
-        back = self.get(VAL_EFFECT)[0]
-        return last + 1, back
+        Asks for effect 255, which QMK clamps to its last effect, reads that back, puts `look` (what the
+        keyboard showed) back and checks that the effect is back. RAM only, like every set.
+
+        The probe runs at brightness 0 and ends with one frame of solid color (effect 1 on every known board),
+        still at 0, which paints every LED black: a typing effect repaints only the keys you press, so
+        whatever the probe painted would stay lit otherwise (three keys on a V5)."""
+        self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_BRIGHTNESS, 0])
+        try:
+            self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_EFFECT, 255])
+            last = self.get(VAL_EFFECT)[0]
+            self.xfer([CMD_SET, CHANNEL_RGB_MATRIX, VAL_EFFECT, 1])
+            time.sleep(WIPE_FRAME)
+        finally:
+            self.set(look, {})  # all of it, brightness last: never left dark
+        return last + 1, self.get(VAL_EFFECT)[0]
 
     def save(self, channel=CHANNEL_RGB_MATRIX):
         """The only flash write, done only with Store on keyboard: VIA custom_save for the keys (channel 3,
@@ -686,7 +701,7 @@ class Helper:
             return self.block(OLD_FIRMWARE.format(self.kb.protocol))
         try:
             self.have = self.kb.read()
-            count, back = self.kb.count_effects(self.have["effect"])
+            count, back = self.kb.count_effects(self.have)
         except Unsupported:
             return self.block(NO_RGB)
         if back != self.have["effect"]:
@@ -819,6 +834,14 @@ class Helper:
         self.sync()
         return True
 
+    def resumed(self):
+        """The system was suspended. A keyboard can reload its look from its own memory on USB resume while its
+        hidraw stays open (a V5 came back with speed 178 for your 127), so what we last wrote proves nothing: write
+        all of it again, before a {"read": true} could take the keyboard's values for Fn key changes."""
+        self.have = {}
+        if self.ready and self.kb.fd is not None and not self.blocked:
+            self.sync()
+
     def wait(self, now):
         """How long the main loop may sleep: a frame while animating, else until the next cycle step (max 2 s)."""
         if self.animated():
@@ -898,6 +921,11 @@ def take_lead(lock_path, sock_path):
     return fd, srv
 
 
+def suspended_for():
+    """Seconds this system has spent suspended since boot: CLOCK_MONOTONIC stops while suspended, BOOTTIME does not."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+
 def lead(lock, srv, replay=()):
     """Drive the keyboard. Commands come from our own bar (stdin) and from the other bars' helpers (the socket);
     every status goes to all of them, so every bar shows the same keyboard and writes the same settings."""
@@ -921,11 +949,15 @@ def lead(lock, srv, replay=()):
             helper.handle(cmd)
         if replay:
             say()
+        slept = suspended_for()
         while True:
             # the keyboard's fd is watched too: an unplug wakes us at once, so a replugged keyboard gets your
             # settings back even when nothing animates
             fds = [sys.stdin] + ([srv] if srv else []) + list(peers) + [fd for fd in (helper.music.fd, helper.kb.fd) if fd is not None]
             ready, _, _ = select.select(fds, [], [], helper.wait(time.monotonic()))
+            if suspended_for() - slept > 1.0:
+                helper.resumed()
+            slept = suspended_for()
             if helper.music.proc and helper.music.fd in ready:
                 helper.music.feed()
             was = helper.kb.fd is not None
