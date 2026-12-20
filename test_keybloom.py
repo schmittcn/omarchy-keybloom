@@ -282,6 +282,22 @@ with tempfile.TemporaryDirectory() as tmp:
     h.handle({"init": {"settings": dict(h.saved, speed="fast", effect=999, idleSec=-1)}})
     assert h.state["speed"] == 200 and h.state["effect"] == 5 and h.state["idleSec"] == 120, "unusable values keep the current ones"
 
+# {"read": true} (popup opened) takes over Fn key changes, but not the brightness the firmware rounds down
+class Rounding(FakeKeyboard):
+    def set(self, look, have):
+        self.ram = dict(look, brightness=max(0, look["brightness"] - 1))  # Q1 v1: 143 reads back 142
+        return dict(look)
+with tempfile.TemporaryDirectory() as tmp:
+    h = kg.Helper(); h.kb = Rounding()
+    h.handle({"init": {"settings": {"effect": 20, "brightness": 143, "idleSec": 15}}})
+    for _ in range(4):
+        h.handle({"idle": True}); h.handle({"idle": False}); h.handle({"read": True})
+    assert h.state["brightness"] == 143 and h.saved["brightness"] == 143, "no step lost per idle cycle"
+    h.kb.ram["effect"] = 5; h.handle({"read": True})
+    assert h.state["effect"] == 5 and h.state["brightness"] == 143, "Fn effect change taken, your brightness kept"
+    h.kb.ram["brightness"] = 126; h.handle({"read": True})
+    assert h.state["brightness"] == 126, "a Fn brightness step is taken over"
+
 # re-init while connected (boards edited in shell.json): names follow at once
 with tempfile.TemporaryDirectory() as tmp:
     h = helper(tmp)
