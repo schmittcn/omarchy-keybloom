@@ -55,6 +55,7 @@ def helper(tmp, entry=None, **fake):
     """A helper on a fake keyboard, started with Keybloom's shell.json entry."""
     h = kg.Helper()
     h.kb = FakeKeyboard()
+    h.music.start = lambda: None  # never a real pw-record: the tests would capture what the speakers play
     for k, v in fake.items():
         setattr(h.kb, k, v)
     h.handle({"init": entry or {}})
@@ -292,6 +293,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert h.state["speed"] == 127, "and not taken over as a Fn key change afterwards"
 assert -1 < kg.suspended_for() < 10 ** 7, "seconds suspended since boot"
 
+# {"read": true} (popup opened) takes over Fn key changes, but not the brightness the firmware rounds down
+class Rounding(FakeKeyboard):
+    def set(self, look, have):
+        self.ram = dict(look, brightness=max(0, look["brightness"] - 1))  # Q1 v1: 143 reads back 142
+        return dict(look)
+with tempfile.TemporaryDirectory() as tmp:
+    h = kg.Helper(); h.kb = Rounding()
+    h.handle({"init": {"settings": {"effect": 20, "brightness": 143, "idleSec": 15}}})
+    for _ in range(4):
+        h.handle({"idle": True}); h.handle({"idle": False}); h.handle({"read": True})
+    assert h.state["brightness"] == 143 and h.saved["brightness"] == 143, "no step lost per idle cycle"
+    h.kb.ram["effect"] = 5; h.handle({"read": True})
+    assert h.state["effect"] == 5 and h.state["brightness"] == 143, "Fn effect change taken, your brightness kept"
+    h.kb.ram["brightness"] = 126; h.handle({"read": True})
+    assert h.state["brightness"] == 126, "a Fn brightness step is taken over"
+
 # re-init while connected (boards edited in shell.json): names follow at once
 with tempfile.TemporaryDirectory() as tmp:
     h = helper(tmp)
@@ -471,6 +488,7 @@ with tempfile.TemporaryDirectory() as run:
                 p.stdin.close()
         for p in bars:
             p.wait(5)
+            p.stdout.close()
 
 # commands from the bar and the other helpers: one JSON object per line, anything else dropped
 r, w = os.pipe()
@@ -518,13 +536,17 @@ with tempfile.TemporaryDirectory() as home:
         d = os.path.join(home, ".local/state/omarchy/current/theme"); os.makedirs(d)
         path = os.path.join(d, "keyboard.rgb")
         for content, want in ((b"#A0B1C2\n", "a0b1c2"), (b"zzzzzz", ValueError), (b"a" * 65, PermissionError)):
-            open(path, "wb").write(content)
+            with open(path, "wb") as f:
+                f.write(content)
             try:
                 got = kg.read_theme_color()
             except (ValueError, PermissionError) as e:
                 got = type(e)
             assert got == want, (content, got)
-        os.unlink(path); open(os.path.join(home, "other"), "w").write("ffffff"); os.symlink(os.path.join(home, "other"), path)
+        os.unlink(path)
+        with open(os.path.join(home, "other"), "w") as f:
+            f.write("ffffff")
+        os.symlink(os.path.join(home, "other"), path)
         try:
             kg.read_theme_color(); assert False, "a symlink is not followed"
         except OSError:

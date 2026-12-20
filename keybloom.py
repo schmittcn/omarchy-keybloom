@@ -109,6 +109,10 @@ CHANNEL_DECOR = 0x06
 DECOR_MODES = ("on", "off")  # what Keybloom does with the light bar; not set: leaves it alone
 VAL_BRIGHTNESS, VAL_EFFECT, VAL_SPEED, VAL_COLOR = 0x01, 0x02, 0x03, 0x04
 LIGHT_KEYS = ("effect", "speed", "brightness", "hue", "sat")
+# QMK scales the brightness to RGB_MATRIX_MAXIMUM_BRIGHTNESS and back, so it reads back a little lower than
+# written (143 reads 142 on a Q1 v1). Adopting that as a Fn key change lost a step per idle cycle; a real Fn
+# key step is 16 or more.
+BRIGHTNESS_ROUNDING = 4
 DEFAULT_STATE = {"effect": 1, "speed": 128, "brightness": 255, "hue": 0, "sat": 255,
                  "colorMode": "theme", "music": False, "musicTyping": True, "idleSec": 120,
                  "cycle": "off", "cycleSec": 30, "stored": None,
@@ -770,9 +774,12 @@ class Helper:
         if cmd.get("read") is True and self.kb.fd is not None and not self.blocked and not self.idle and not self.animated():
             try:
                 self.have = self.kb.read()
-                if any(self.have[k] != self.state[k] for k in LIGHT_KEYS):
-                    picked = self.have["effect"] != self.state["effect"]
-                    self.state.update(self.have)  # changed with the Fn keys: take it over
+                seen = dict(self.have)
+                if abs(seen["brightness"] - self.state["brightness"]) <= BRIGHTNESS_ROUNDING:
+                    seen["brightness"] = self.state["brightness"]  # rounding, not a Fn key: keep yours
+                if any(seen[k] != self.state[k] for k in LIGHT_KEYS):
+                    picked = seen["effect"] != self.state["effect"]
+                    self.state.update(seen)  # changed with the Fn keys: take it over
                     changed = True
             except OSError:
                 self.kb.close()
