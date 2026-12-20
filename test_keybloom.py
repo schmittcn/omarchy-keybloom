@@ -292,6 +292,18 @@ with tempfile.TemporaryDirectory() as tmp:
     h.handle({"read": True})
     assert h.state["speed"] == 127, "and not taken over as a Fn key change afterwards"
 assert -1 < kg.suspended_for() < 10 ** 7, "seconds suspended since boot"
+with tempfile.TemporaryDirectory() as tmp:
+    h = kg.Helper(); h.kb = FakeKeyboard(); h.kb.ram["speed"] = 178
+    h.resumed()
+    assert h.kb.fd is None and h.kb.ram["speed"] == 178, "before init: the keyboard is not touched"
+    h = helper(tmp, {"settings": {"speed": 127}})
+    h.kb.ram["speed"], h.blocked = 178, True
+    h.resumed()
+    assert h.kb.ram["speed"] == 178, "blocked: Keybloom sends this keyboard nothing"
+    h.blocked = False; h.kb.close = lambda: setattr(h.kb, "fd", None); h.kb.close()
+    h.kb.connect = lambda: False
+    h.resumed()
+    assert h.kb.ram["speed"] == 178 and h.have == {}, "unplugged: nothing sent, and nothing assumed about it"
 
 # {"read": true} (popup opened) takes over Fn key changes, but not the brightness the firmware rounds down
 class Rounding(FakeKeyboard):
@@ -308,6 +320,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert h.state["effect"] == 5 and h.state["brightness"] == 143, "Fn effect change taken, your brightness kept"
     h.kb.ram["brightness"] = 126; h.handle({"read": True})
     assert h.state["brightness"] == 126, "a Fn brightness step is taken over"
+    h.kb.ram["brightness"] = 126 - kg.BRIGHTNESS_ROUNDING; h.handle({"read": True})
+    assert h.state["brightness"] == 126, "up to BRIGHTNESS_ROUNDING lower is rounding"
+    h.kb.ram["brightness"] = 126 - kg.BRIGHTNESS_ROUNDING - 1; h.handle({"read": True})
+    assert h.state["brightness"] == 126 - kg.BRIGHTNESS_ROUNDING - 1, "one more is a change of yours"
 
 # re-init while connected (boards edited in shell.json): names follow at once
 with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +413,21 @@ try:
 except OSError:
     pass
 assert g.ram[kg.VAL_BRIGHTNESS] == [200] and g.ram[kg.VAL_EFFECT] == [20], "an error mid-probe never leaves it dark"
+class Storing(V5):
+    """Store on keyboard: CMD_SAVE writes whatever RAM holds at that moment."""
+    def xfer(self, payload):
+        if payload[0] == kg.CMD_SAVE:
+            super().xfer([kg.CMD_GET, kg.CHANNEL_RGB_MATRIX, kg.VAL_EFFECT])  # a frame on: a due reload lands
+            self.flash = {vid: list(v) for vid, v in self.ram.items()}
+            return bytes(payload)
+        return super().xfer(payload)
+st = Storing()
+look = st.read()
+st.set(dict(look, effect=5), look)
+time.sleep(0.03)
+st.save()
+assert st.flash[kg.VAL_SPEED] == [127] and st.flash[kg.VAL_COLOR] == [0, 255] and st.flash[kg.VAL_EFFECT] == [5], \
+    "Store right after a switch saves your speed and color, not the firmware's"
 
 # the light bar is found by its values: a board without one answers "unhandled", or echoes channel 6 with zeros
 def channel6(values):
@@ -489,6 +520,23 @@ with tempfile.TemporaryDirectory() as run:
         for p in bars:
             p.wait(5)
             p.stdout.close()
+
+# the leader notices a suspend: suspended_for() jumps by 50 s at its second wake, so resumed() runs once
+RESUMING = NO_KEYBOARD.replace("kb.serve()", "t = iter([0.0, 0.0, 0.0] + [50.0] * 9999); kb.suspended_for = lambda: next(t); "
+                               "kb.Helper.resumed = lambda self: print('resumed', file=sys.stderr, flush=True); kb.serve()")
+with tempfile.TemporaryDirectory() as run:
+    os.chmod(run, 0o700)
+    p = subprocess.Popen([sys.executable, "-I", "-c", RESUMING, os.path.join(HERE, "keybloom.py")], stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, XDG_RUNTIME_DIR=run))
+    p.buf = b""
+    try:
+        tell(p, {"init": {"settings": {"speed": 100}}}); hear(p, lambda st: st["state"]["speed"] == 100)
+        for speed in (101, 102, 103):
+            tell(p, {"set": {"speed": speed}}); hear(p, lambda st, v=speed: st["state"]["speed"] == v)
+    finally:
+        p.stdin.close(); p.wait(5)
+    err = p.stderr.read().decode(); p.stdout.close(); p.stderr.close()
+    assert err.count("resumed") == 1, f"resumed() once after the suspend, never without one: {err!r}"
 
 # commands from the bar and the other helpers: one JSON object per line, anything else dropped
 r, w = os.pipe()
