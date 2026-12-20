@@ -827,6 +827,14 @@ class Helper:
         self.sync()
         return True
 
+    def resumed(self):
+        """The system was suspended. A keyboard can reload its look from its own memory on USB resume while its
+        hidraw stays open (a V5 came back with speed 178 for your 127), so what we last wrote proves nothing: write
+        all of it again, before a {"read": true} could take the keyboard's values for Fn key changes."""
+        self.have = {}
+        if self.ready and self.kb.fd is not None and not self.blocked:
+            self.sync()
+
     def wait(self, now):
         """How long the main loop may sleep: a frame while animating, else until the next cycle step (max 2 s)."""
         if self.animated():
@@ -906,6 +914,11 @@ def take_lead(lock_path, sock_path):
     return fd, srv
 
 
+def suspended_for():
+    """Seconds this system has spent suspended since boot: CLOCK_MONOTONIC stops while suspended, BOOTTIME does not."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+
+
 def lead(lock, srv, replay=()):
     """Drive the keyboard. Commands come from our own bar (stdin) and from the other bars' helpers (the socket);
     every status goes to all of them, so every bar shows the same keyboard and writes the same settings."""
@@ -929,11 +942,15 @@ def lead(lock, srv, replay=()):
             helper.handle(cmd)
         if replay:
             say()
+        slept = suspended_for()
         while True:
             # the keyboard's fd is watched too: an unplug wakes us at once, so a replugged keyboard gets your
             # settings back even when nothing animates
             fds = [sys.stdin] + ([srv] if srv else []) + list(peers) + [fd for fd in (helper.music.fd, helper.kb.fd) if fd is not None]
             ready, _, _ = select.select(fds, [], [], helper.wait(time.monotonic()))
+            if suspended_for() - slept > 1.0:
+                helper.resumed()
+            slept = suspended_for()
             if helper.music.proc and helper.music.fd in ready:
                 helper.music.feed()
             was = helper.kb.fd is not None

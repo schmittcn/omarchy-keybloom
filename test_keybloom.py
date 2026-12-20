@@ -282,6 +282,16 @@ with tempfile.TemporaryDirectory() as tmp:
     h.handle({"init": {"settings": dict(h.saved, speed="fast", effect=999, idleSec=-1)}})
     assert h.state["speed"] == 200 and h.state["effect"] == 5 and h.state["idleSec"] == 120, "unusable values keep the current ones"
 
+# resume: the keyboard reloaded its own look (V5: speed 178 for your 127); everything is written again
+with tempfile.TemporaryDirectory() as tmp:
+    h = helper(tmp, {"settings": {"effect": 20, "speed": 127}})
+    h.kb.ram["speed"] = 178
+    h.resumed()
+    assert h.kb.ram["speed"] == 127 and h.state["speed"] == 127, "your speed back on the keyboard"
+    h.handle({"read": True})
+    assert h.state["speed"] == 127, "and not taken over as a Fn key change afterwards"
+assert -1 < kg.suspended_for() < 10 ** 7, "seconds suspended since boot"
+
 # re-init while connected (boards edited in shell.json): names follow at once
 with tempfile.TemporaryDirectory() as tmp:
     h = helper(tmp)
