@@ -30,8 +30,8 @@ class FakeKeyboard(kg.Keyboard):
             raise kg.Unsupported("no rgb matrix")
         return dict(self.ram)
 
-    def count_effects(self, current):
-        return self.count, current if self.keeps else current + 1
+    def count_effects(self, look):
+        return self.count, look["effect"] if self.keeps else look["effect"] + 1
 
     def set(self, look, have):
         self.ram = dict(look)
@@ -327,6 +327,49 @@ t.join()
 t = threading.Thread(target=answer, args=(theirs, [lambda req: [kg.CMD_PROTOCOL, 0, 12]])); t.start()
 assert kb.xfer([kg.CMD_PROTOCOL])[2] == 12, "the protocol reply echoes only the command id"
 t.join()
+
+# effect switches on a board that reloads its own speed and color a frame later (Keychron V5, 3434:0351)
+class V5(kg.Keyboard):
+    """The RGB matrix in RAM, at the wire: CMD_SET/CMD_GET on channel 3, the V5's reload included."""
+    def __init__(self):
+        super().__init__()
+        self.ram = {kg.VAL_BRIGHTNESS: [200], kg.VAL_EFFECT: [20], kg.VAL_SPEED: [127], kg.VAL_COLOR: [0, 255]}
+        self.sent, self.reload_due = [], None
+    def xfer(self, payload):
+        now = time.monotonic()
+        if self.reload_due and now >= self.reload_due:
+            self.ram[kg.VAL_SPEED], self.ram[kg.VAL_COLOR], self.reload_due = [178], [234, 255], None
+        cmd, _, vid, *val = payload
+        if cmd == kg.CMD_SET:
+            self.sent.append((vid, *val))
+            self.ram[vid] = [min(val[0], 22)] if vid == kg.VAL_EFFECT else list(val)
+            if vid == kg.VAL_EFFECT:
+                self.reload_due = now + 0.02
+        return bytes(payload[:3] + self.ram[vid] + [0]) if cmd == kg.CMD_GET else bytes(payload)
+
+import time
+v5 = V5()
+look = v5.read()
+assert v5.count_effects(look) == (23, 20), "count and the effect put back"
+assert v5.sent[0] == (kg.VAL_BRIGHTNESS, 0) and (kg.VAL_EFFECT, 1) in v5.sent, "probe in the dark, then one black frame"
+assert v5.sent[-1] == (kg.VAL_BRIGHTNESS, 200), "brightness comes back last"
+time.sleep(0.03); v5.xfer([kg.CMD_GET, 3, 1])
+assert v5.read() == look, "speed and color survive the probe's reload"
+have = v5.set(dict(look, effect=5), look)
+time.sleep(0.03)
+assert v5.read() == dict(look, effect=5), "and a plain switch: the unchanged speed and color are written after it"
+v5.sent = []
+v5.set(dict(have, speed=10), have)
+assert v5.sent == [(kg.VAL_SPEED, 10)], "no switch: only what differs"
+class Gone(V5):
+    def get(self, value_id):
+        raise OSError("keyboard gone")
+g = Gone()
+try:
+    g.count_effects(look)
+except OSError:
+    pass
+assert g.ram[kg.VAL_BRIGHTNESS] == [200] and g.ram[kg.VAL_EFFECT] == [20], "an error mid-probe never leaves it dark"
 
 # the light bar is found by its values: a board without one answers "unhandled", or echoes channel 6 with zeros
 def channel6(values):
