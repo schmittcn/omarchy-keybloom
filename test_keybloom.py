@@ -55,6 +55,7 @@ def helper(tmp, entry=None, **fake):
     """A helper on a fake keyboard, started with Keybloom's shell.json entry."""
     h = kg.Helper()
     h.kb = FakeKeyboard()
+    h.music.start = lambda: None  # never a real pw-record: the tests would capture what the speakers play
     for k, v in fake.items():
         setattr(h.kb, k, v)
     h.handle({"init": entry or {}})
@@ -434,6 +435,7 @@ with tempfile.TemporaryDirectory() as run:
                 p.stdin.close()
         for p in bars:
             p.wait(5)
+            p.stdout.close()
 
 # commands from the bar and the other helpers: one JSON object per line, anything else dropped
 r, w = os.pipe()
@@ -481,13 +483,17 @@ with tempfile.TemporaryDirectory() as home:
         d = os.path.join(home, ".local/state/omarchy/current/theme"); os.makedirs(d)
         path = os.path.join(d, "keyboard.rgb")
         for content, want in ((b"#A0B1C2\n", "a0b1c2"), (b"zzzzzz", ValueError), (b"a" * 65, PermissionError)):
-            open(path, "wb").write(content)
+            with open(path, "wb") as f:
+                f.write(content)
             try:
                 got = kg.read_theme_color()
             except (ValueError, PermissionError) as e:
                 got = type(e)
             assert got == want, (content, got)
-        os.unlink(path); open(os.path.join(home, "other"), "w").write("ffffff"); os.symlink(os.path.join(home, "other"), path)
+        os.unlink(path)
+        with open(os.path.join(home, "other"), "w") as f:
+            f.write("ffffff")
+        os.symlink(os.path.join(home, "other"), path)
         try:
             kg.read_theme_color(); assert False, "a symlink is not followed"
         except OSError:
